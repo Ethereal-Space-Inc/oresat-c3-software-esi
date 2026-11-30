@@ -518,7 +518,8 @@ class SbandRadio(Radio):
     def __del__(self):
         if self._sdr_thread is not None:
             self._sdr_event.set()
-            self._sdr_thread.join()
+            time.sleep(0.1)
+            self._sdr_thread.kill()
 
     def state_machine(self):
         """State machine for the Sband. States are defined above."""
@@ -772,11 +773,13 @@ class SdrThread(Thread):
                     try:
                         datagram = pppDatagram.decode(message)
                     except pppDatagramError as e:
-                        logger.warning(f"got problematic datagram from sdr: {e.what()}")
+                        logger.warning(f"got problematic datagram from sdr: {e}")
                     else:
                         self.route_datagram(datagram)
                 else:
                     time.sleep(0.1)
+
+        logger.info("stopping SDR")
 
         self.stop_event.clear()
         self._sdr_receive_socket.close()
@@ -805,28 +808,27 @@ class SdrThread(Thread):
         """Takes in a pdo, handles filling the values."""
         fields = datagram.get_tpdo_vals()
         if fields is None:
-            logger.error(f"recieved invalid TPDO datagram with number: {datagram.payload[0].hex()}")
+            logger.error(f"recieved invalid TPDO datagram with number: {datagram.payload[0]}")
             return
-        for field in fields:
-            for index, subindex, value in field:
-                self.node.od[index][subindex].value = value
+        for index, subindex, value in fields:
+            self.node.od[index][subindex].value = value
 
     def handle_heartbeat(self, datagram: pppDatagram) -> None:
         """Just handles the heartbeat"""
-        if info := datagram.get_heartbeat_info() is not None:
+        if (info := datagram.get_heartbeat_info()) is not None:
             # hardcoded nodeid. bad. should fix.
-            self.node._on_heartbeat(0x75C, info[0], time.time())
+            self.node._on_heartbeat(0x75C, info[0:1], time.time())  # fuck python's byte handling.
             if self._sdr_sessionid != info[2]:
                 logger.info(f"New session from sdr detected: {info[2]}")
                 self._sdr_sessionid = info[2]
-        self.send_heartbeat()
+        # self.send_heartbeat()
 
     def send_heartbeat(self) -> None:
         while self.lock:
             time.sleep(0.001)
         outgoing = pppDatagram.make_heartbeat(self._seq_num)
         self.lock = True
-        self._sdr_send_socket.sendto(outgoing, self.OUTGOING_ADDR)
+        self._sdr_send_socket.sendto(outgoing.encode(), self.OUTGOING_ADDR)
         self.lock = False
 
     def send_read(
@@ -842,14 +844,14 @@ class SdrThread(Thread):
         self.lock = True
         # send the datagram
         outgoing = pppDatagram.make_read_datagram(self._seq_num, index, subindex)
-        self._sdr_send_socket.sendto(outgoing, self.OUTGOING_ADDR)
+        self._sdr_send_socket.sendto(outgoing.encode(), self.OUTGOING_ADDR)
         send_time = monotonic()
         acked = False
         retries = 0
 
         while not acked:
             if send_time + 1 < monotonic():
-                self._sdr_send_socket.sendto(outgoing, self.OUTGOING_ADDR)
+                self._sdr_send_socket.sendto(outgoing.encode(), self.OUTGOING_ADDR)
                 send_time = monotonic()
                 retries += 1
                 if retries == 2:
@@ -863,7 +865,7 @@ class SdrThread(Thread):
                 try:
                     datagram = pppDatagram.decode(message)
                 except pppDatagramError as e:
-                    logger.warning(f"got problematic datagram from sdr: {e.what()}")
+                    logger.warning(f"got problematic datagram from sdr: {e}")
                 else:
                     if datagram.opcode != ppp_opcode.READ_RSP:
                         self.route_datagram(datagram)
@@ -899,14 +901,14 @@ class SdrThread(Thread):
         if type(value) is not bytes:
             value_b = value.to_bytes()
         outgoing = pppDatagram.make_write_datagram(self._seq_num, index, subindex, value_b)
-        self._sdr_send_socket.sendto(outgoing, self.OUTGOING_ADDR)
+        self._sdr_send_socket.sendto(outgoing.encode(), self.OUTGOING_ADDR)
         send_time = monotonic()
         acked = False
         retries = 0
 
         while not acked:
             if send_time + 1 < monotonic():
-                self._sdr_send_socket.sendto(outgoing, self.OUTGOING_ADDR)
+                self._sdr_send_socket.sendto(outgoing.encode(), self.OUTGOING_ADDR)
                 send_time = monotonic()
                 retries += 1
                 if retries == 2:
@@ -920,9 +922,9 @@ class SdrThread(Thread):
                 try:
                     datagram = pppDatagram.decode(message)
                 except pppDatagramError as e:
-                    logger.warning(f"got problematic datagram from sdr: {e.what()}")
+                    logger.warning(f"got problematic datagram from sdr: {e}")
                 else:
-                    if datagram.opcode != ppp_opcode.WRTIE_RSP:
+                    if datagram.opcode != ppp_opcode.WRITE_RSP:
                         self.route_datagram(datagram)
                         continue
                     if datagram.check_abort():
@@ -950,7 +952,7 @@ class SdrThread(Thread):
             "noauth",
             "maxfail",
             "0",
-            "persist", "lcp-echo-interval", "5", "lcp-echo-failure", "3",
+            "persist",
             "10.0.42.1:10.0.42.2",
             "passive",
             "local",

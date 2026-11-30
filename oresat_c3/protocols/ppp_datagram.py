@@ -12,8 +12,6 @@ class ppp_opcode(IntEnum):
     READ_RSP = 0x81
     WRITE_RSP = 0x82
 
-    HAS_INDEX = READ | WRITE | READ_RSP | WRITE_RSP
-
     def to_bytes(self) -> bytes:
         return self.value.to_bytes()
 
@@ -45,7 +43,7 @@ ABORT_CODES = {
 
 
 class pppDatagram:
-    PPP_HEADER = b"\xB3\x01"
+    PPP_HEADER = b"\xb3\x01"
 
     def __init__(self, opcode: ppp_opcode, seq_num: int, payload: bytes, windowed: bool = False):
         """Create a datagram. Should not be used to parse a datagram."""
@@ -55,16 +53,16 @@ class pppDatagram:
         self.length = len(payload)
         self._payload = payload
 
-        if opcode.has_index():
-            self._index = int.from_bytes(payload[0:1], "little")
-            self._subindex = int.from_bytes(payload[2], "little")
+        if opcode.has_index:
+            self._index = int.from_bytes(payload[0:2], "little")
+            self._subindex = payload[2]  # apparently python decides to convert this to an int???
         else:
             self._index = None
             self._subindex = None
 
     def encode(self) -> bytes:
-        datagram = self.PPP_HEADER + self.PPP_WRITE_OPCODE + self.opcode.to_bytes() + self.flags
-        datagram += self.seq_num.to_bytes(2, "little") + self.length.to_bytes()
+        datagram = self.PPP_HEADER + self.opcode.to_bytes() + self.flags
+        datagram += self.seq_num.to_bytes(2, "little")
         datagram += len(self._payload).to_bytes(2, "little")
         datagram += self._payload
         return datagram
@@ -73,11 +71,11 @@ class pppDatagram:
         if self.opcode != ppp_opcode.TPDO:
             return None
 
-        if self._payload[0] == 0x00:
+        if self._payload[0] == 0x01:
             return self._tpdo1()
-        if self._payload[0] == 0x02:
-            return self._tpdo3()
         if self._payload[0] == 0x03:
+            return self._tpdo3()
+        if self._payload[0] == 0x04:
             return self._tpdo4()
         return None
 
@@ -87,21 +85,21 @@ class pppDatagram:
             return [0,0,0]
 
         state = self._payload[0]
-        period = int.from_bytes(self._payload[1:2], "little")
-        boot_id = int.from_bytes(self._payload[3:6], "little")
+        period = int.from_bytes(self._payload[1:3], "little")
+        boot_id = int.from_bytes(self._payload[3:7], "little")
         return [state, period, boot_id]
 
     def check_abort(self) -> bool:
         """Gets the read information"""
         if self.opcode != ppp_opcode.READ_RSP and self.opcode != ppp_opcode.WRITE_RSP:
             return False
-        code = int.from_bytes(self._payload[2:5], "little")
+        code = int.from_bytes(self._payload[2:6], "little")
         return code != 0
 
     def get_abort_code(self) -> str:
         if self.opcode != ppp_opcode.READ_RSP and self.opcode != ppp_opcode.WRITE_RSP:
             return False
-        code = int.from_bytes(self._payload[2:5], "little")
+        code = int.from_bytes(self._payload[2:6], "little")
         if code != 0:
             return self._log_abort(code)
         return ""
@@ -144,8 +142,8 @@ class pppDatagram:
     @classmethod
     def decode(cls, data: bytes):
         """Creates and returns a datagram object based on the """
-        if data[0:1] != cls.PPP_HEADER:
-            raise pppDatagramError(f"datagram header failed to parse: {data[0:1].hex()}")
+        if data[0:2] != cls.PPP_HEADER:
+            raise pppDatagramError(f"datagram header failed to parse: {data[0:2].hex()}")
 
         try:
             opcode = ppp_opcode(data[2])
@@ -153,8 +151,8 @@ class pppDatagram:
             raise pppDatagramError(f"datagram with invalid opcode recieved: {data[2].hex()}")
 
         flags = data[3]
-        seq_num = int.from_bytes(data[4:5], "little")
-        payload_len = int.from_bytes(data[6:7], "little")
+        seq_num = int.from_bytes(data[4:6], "little")
+        payload_len = int.from_bytes(data[6:8], "little")
 
         if len(data) < payload_len + 8:
             raise pppDatagramError(
@@ -174,36 +172,36 @@ class pppDatagram:
 
     @property
     def index(self) -> int:
-        if self.opcode.has_index():
+        if self.opcode.has_index:
             return self._index
         return -1
 
     @property
     def subindex(self) -> int:
-        if self.opcode.has_index():
+        if self.opcode.has_index:
             return self._subindex
         return -1
 
-    def _tpdo1 (self) -> list[[int, int, int]]:
+    def _tpdo1 (self) -> [[int, int, int]]:
         """Returns type information for tpdo1."""
-        return list[
-            [0x4005, 0x2, int.from_bytes(self._payload[1:4], "little")],
-            [0x4005, 0x6, int.from_bytes(self._payload[5:8], "little")]
+        return [
+            [0x505C, 0x1, int.from_bytes(self._payload[1:5], "little")],
+            [0x505C, 0x2, int.from_bytes(self._payload[5:9], "little")]
         ]
 
-    def _tpdo3 (self) -> list[[int, int, float]]:
+    def _tpdo3 (self) -> [[int, int, float]]:
         """Returns type information for tpdo3."""
-        return list[
-            [0x4004, 0x4, struct.unpack("<f", self._payload[1:4])],
-            [0x4004, 0x5, struct.unpack("<f", self._payload[5:8])]
+        return [
+            [0x505C, 0x5, struct.unpack("<f", self._payload[1:5])],
+            [0x505C, 0x6, struct.unpack("<f", self._payload[5:9])]
         ]
 
-    def _tpdo4 (self) -> list[[int, int, int]]:
+    def _tpdo4 (self) -> [[int, int, int]]:
         """Returns type information for tpdo4."""
-        return list[
-            [0x4004, 0x1, int.from_bytes(self._payload[1:2], "little")],
-            [0x4004, 0x2, int.from_bytes(self._payload[3:4], "little")],
-            [0x4004, 0x3, int.from_bytes(self._payload[5:6], "little")]
+        return [
+            [0x505C, 0x7, int.from_bytes(self._payload[1:3], "little")],
+            [0x505C, 0x8, int.from_bytes(self._payload[3:5], "little")],
+            [0x505C, 0x9, int.from_bytes(self._payload[5:7], "little")]
         ]
 
     def _log_abort (self, code: int) -> str:
