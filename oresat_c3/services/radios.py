@@ -722,12 +722,12 @@ class SdrThread(Thread):
     automatically.
     """
     BUFFER_LEN = 4096
-    RECEIVING_ADDR = ("", 5601)
+    PERIODIC_RECEIVING_ADDR = ("", 5601)
+    RESPONSE_RECEIVING_ADDR = ("", 5600)
     OUTGOING_ADDR = ("10.0.42.2", 5600)
 
     def __init__(self, node: MasterNode, stop_event: Event):
         super().__init__()
-        self.lock = False  # prevents the main loop from catching the acks.
         self.node = node
         self.stop_event = stop_event
         self._sdr_receive_socket = None
@@ -740,6 +740,8 @@ class SdrThread(Thread):
     def __del__(self):
         if self._sdr_receive_socket is not None:
             self._sdr_receive_socket.close()
+        if self._sdr_rsp_receive_socket is not None:
+            self._sdr_rsp_receive_socket.close()
         if self._sdr_send_socket is not None:
             self._sdr_send_socket.close()
 
@@ -752,40 +754,45 @@ class SdrThread(Thread):
         self._activate_pppd()
 
         self._sdr_receive_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self._sdr_receive_socket.bind(self.RECEIVING_ADDR)
+        self._sdr_receive_socket.bind(self.PERIODIC_RECEIVING_ADDR)
         self._sdr_receive_socket.settimeout(0.02)
+
+        self._sdr_rsp_receive_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._sdr_rsp_receive_socket.bind(self.RESPONSE_RECEIVING_ADDR)
+        self._sdr_rsp_receive_socket.settimeout(0.02)
         self._sdr_send_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
         while True:
             if self.stop_event.is_set():
                 logger.info("Shutting down SdrThread")
                 break
-            if not self.lock:
+
+            try:
+                message = self._sdr_receive_socket.recv(self.BUFFER_LEN)
+            except socket.timeout:
+                message = None
+            logger.warning(f"got message {message}")
+            if message is not None:
                 try:
-                    self.lock = True
-                    message = self._sdr_receive_socket.recv(self.BUFFER_LEN)
-                    self.lock = False
-                except socket.timeout:
-                    message = None
-                    self.lock = False
-                logger.warning(f"got message {message}")
-                if message is not None:
-                    try:
-                        datagram = pppDatagram.decode(message)
-                    except pppDatagramError as e:
-                        logger.warning(f"got problematic datagram from sdr: {e}")
-                    else:
-                        self.route_datagram(datagram)
+                    datagram = pppDatagram.decode(message)
+                except pppDatagramError as e:
+                    logger.warning(f"got problematic datagram from sdr: {e}")
                 else:
-                    time.sleep(0.1)
+                    self.route_datagram(datagram)
+            else:
+                time.sleep(0.1)
 
         logger.info("stopping SDR")
 
         self.stop_event.clear()
+
         self._sdr_receive_socket.close()
+        self._sdr_rsp_receive_socket.close()
         self._sdr_send_socket.close()
         self._sdr_receive_socket = None
+        self._sdr_rsp_receive_socket = None
         self._sdr_send_socket = None
+
         self._ppp_proc.kill()
         self._ppp_proc = None
 
@@ -824,12 +831,8 @@ class SdrThread(Thread):
         # self.send_heartbeat()
 
     def send_heartbeat(self) -> None:
-        while self.lock:
-            time.sleep(0.001)
         outgoing = pppDatagram.make_heartbeat(self._seq_num)
-        self.lock = True
         self._sdr_send_socket.sendto(outgoing.encode(), self.OUTGOING_ADDR)
-        self.lock = False
 
     def send_read(
         self,
@@ -839,9 +842,6 @@ class SdrThread(Thread):
         """Function to send an sdo read over ppp. Blocks until the return is recieved."""
         index, subindex = self.condition_addr(index, subindex)
 
-        while self.lock:
-            time.sleep(0.001)
-        self.lock = True
         # send the datagram
         outgoing = pppDatagram.make_read_datagram(self._seq_num, index, subindex)
         self._sdr_send_socket.sendto(outgoing.encode(), self.OUTGOING_ADDR)
@@ -858,7 +858,7 @@ class SdrThread(Thread):
                     break
 
             try:
-                message = self._sdr_receive_socket.recv(self.BUFFER_LEN)
+                message = self._sdr_rsp_receive_socket.recv(self.BUFFER_LEN)
             except socket.timeout:
                 message = None
             else:
@@ -878,11 +878,9 @@ class SdrThread(Thread):
                         data = datagram.get_data()
                         data = self.node.od_db["sdr"][index][subindex].decode_raw(data)
                         logger.debug(f"read value from sdr {hex(index)},{hex(subindex)}: {data}")
-                        self.lock = False
                         return [data, True]
         logger.warning(f"sdr failed to read. seq_num: {self._seq_num}")
         self._seq_num += 1
-        self.lock = False
         return [0, False]
 
     def send_write(
@@ -894,9 +892,6 @@ class SdrThread(Thread):
         """Function to send an sdo read over ppp. Blocks until the return is recieved."""
         index, subindex = self.condition_addr(index, subindex)
 
-        while self.lock:
-            time.sleep(0.001)
-        self.lock = True
         # send the datagram
         if type(value) is not bytes:
             value_b = value.to_bytes()
@@ -915,7 +910,7 @@ class SdrThread(Thread):
                     break
 
             try:
-                message = self._sdr_receive_socket.recv(self.BUFFER_LEN)
+                message = self._sdr_rsp_receive_socket.recv(self.BUFFER_LEN)
             except socket.timeout:
                 message = None
             else:
@@ -933,11 +928,9 @@ class SdrThread(Thread):
                     if datagram.seq_num == self._seq_num:
                         logger.debug(f"wrote value to sdr {hex(index)},{hex(subindex)}")
                         self._seq_num += 1
-                        self.lock = False
                         return True
         logger.warning(f"sdr failed to write. seq_num: {self._seq_num}")
         self._seq_num += 1
-        self.lock = False
         return False
 
     # def send_write_window(self, values: list[str | float | bytes | bool]) -> None:
