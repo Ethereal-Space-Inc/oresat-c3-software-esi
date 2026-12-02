@@ -91,12 +91,14 @@ class PayloadService(Service):
                 self._mock,
                 self.node
             )
+            self._downlink_end = Event()
             self._downlink_handler = OsirisDownlink(
                 self.node.fread_cache,
                 self._radios,
                 self._edl,
                 self._sdr_should_enable,
-                self._sdr_sband_downlink
+                self._sdr_sband_downlink,
+                self._downlink_end
             )
         elif self._mission.__str__() == "osiris_c":
             logger.info("creating osiris-c payload handler - Empty right now")
@@ -172,12 +174,12 @@ class PayloadService(Service):
 
     def downlink_now(self, val: bool):
         if self._radios.sband is not None:
-            self._downlink_end = Event()
+            if self._downlink_thread is not None:
+                self._downlink_end.set()
+                self._downlink_thread.join()
+
             self._downlink_end.clear()
-            self._downlink_thread = Thread(
-                target = self._downlink_handler.handle_downlink,
-                kwargs={"kill_downlink": self._downlink_end}
-            )
+            self._downlink_thread = Thread(target = self._downlink_handler.handle_downlink)
             self._downlink_thread.start()
 
 class BeeconHandler:
@@ -235,6 +237,8 @@ class BeeconHandler:
             self._state.value = 1
 
 
+### TODO: ISSUES WITH THE OSIRIS HANDLER
+### does not delete files if we have too many
 class PiPlasmaHandler:
     THRESHOLD = 524288  # 2^19, ~1 orbit of data.
 
@@ -348,6 +352,8 @@ class PiPlasmaHandler:
         self._file = new_file
 
 
+### TODO: ISSUES WITH THE OSIRIS HANDLER
+### does not delete files if we have too many
 class OsirisHandler:
     def __init__(
         self,
@@ -514,6 +520,12 @@ class OsirisHandler:
         # TODO: Add better reporting
 
 
+### TODO: issues with the downlink:
+### doesn't spit out data fast enough, since its working on the UHF constraint. Should happen all
+#   immediately.
+### Should be modified to allow class 2 reliable transfer, since the s-band is no longer so finicky.
+### does not chunk files well if we've got toom much. realistically file archive creation should
+#   happen in the payload handler, not downlink
 class OsirisDownlink:
     """Class intended to handle managing the downlink through the SDR. Works with but independent of
     the OsirisHandler. Has its own cfdp source entity."""
@@ -524,7 +536,8 @@ class OsirisDownlink:
         radios: RadiosService,
         edlsrv: EdlService,
         should_enable: ODVariable,
-        downlink_through_sband: ODVariable
+        downlink_through_sband: ODVariable,
+        kill_downlink: Event
     ):
         """Create the cfdp source entity."""
 
@@ -567,6 +580,7 @@ class OsirisDownlink:
             self._event,
         )
         # self._cfdp_source_handler.start()
+        self._kill_downlink = kill_downlink
 
     def _create_file_archive(self) -> str:
         """
@@ -606,7 +620,7 @@ class OsirisDownlink:
 
         self._payload_put_req_queue.put(put_req)
 
-    def handle_downlink(self, kill_downlink: Event):
+    def handle_downlink(self):
         """Master function that should be called when trying to downlink."""
 
         # turn on the sband
@@ -619,10 +633,10 @@ class OsirisDownlink:
         archive = self._create_file_archive()
 
         # await the S band being on.
-        # while not self._radios.sdr_ready():
-        #     time.sleep(1)
-            # if kill_downlink.is_set():
-            #     return
+        while not self._radios.sdr_ready():
+            time.sleep(1)
+            if self._kill_downlink.is_set():
+                return
 
         # Turn on the source handler and create the PDU.
         self._cfdp_source_handler.start()
@@ -632,17 +646,17 @@ class OsirisDownlink:
         # await the src_handler entering idle mode then stop it
         while not self._cfdp_source_handler.source_handler.state == CfdpState.IDLE:
             time.sleep(1)
-            if kill_downlink.is_set():
+            if self._kill_downlink.is_set():
                 return
         self._event.set()
         time.sleep(2)
         self._event.clear()
 
         # await the sband having no more frames to send and having returned to the ready state.
-        # while (not self._radios.sband_queue.empty()) or (not self._radios.sband.can_send_now()):
-        #     time.sleep(1)
-            # if kill_downlink.is_set():
-            #     return
+        while (not self._radios.sband_queue.empty()) or (not self._radios.sband.can_send_now()):
+            time.sleep(1)
+            if self._kill_downlink.is_set():
+                return
 
         # turn off the sband
         self._od_sdr_enable.value = False

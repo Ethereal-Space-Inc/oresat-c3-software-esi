@@ -469,6 +469,9 @@ class UHFRadio(Radio):
         self._uhf_tot_clear_gpio.set_value(self._uhf_tot_clear_gpio.offsets[0], Value.INACTIVE)
 
 
+# issues with the sband downlink;
+# doesn't handle the 4MB cache size on the S-band.
+# should probably be cleaned up.
 class SbandRadio(Radio):
     # self.state pseudoenum:
     # 0: off
@@ -526,6 +529,7 @@ class SbandRadio(Radio):
         if not self._od_should_enable.value and self._state != 0:
             self._state = 4
 
+        self._od_status.value = self._state
         # would be really nice if python had switch statements.
         if self._state == 0:
             self._off()
@@ -588,6 +592,8 @@ class SbandRadio(Radio):
 
     def _on_active(self):
         """Wait for the send timer to run out."""
+        self._sdr_thread.send_read("sdr_status", None)
+        logger.info(f"send_timer: {self._send_timer}, monotonic: {monotonic()}")
         if self._send_timer < monotonic():
             self._reset()
             self._state = 2
@@ -595,12 +601,13 @@ class SbandRadio(Radio):
     def _disable(self) -> None:
         """Turn off the sband."""
         logger.info("Shutting down s-band gracefully")
-        self._sdr_thread.send_write("tx_send_cache", None, 0)
-        self._sdr_thread.send_write("sdr_power", None, 0)
+        if self._sdr_thread is not None:
+            self._sdr_thread.send_write("tx_send_cache", None, 0)
+            self._sdr_thread.send_write("sdr_power", None, 0)
 
-        self._sdr_event.set()
-        self._sdr_thread.join()
-        self._sdr_thread = None
+            self._sdr_event.set()
+            self._sdr_thread.join()
+            self._sdr_thread = None
         self._sdr_event.clear()
 
         self._node_mgr.disable("sdr")
@@ -659,6 +666,7 @@ class SbandRadio(Radio):
         if not succeeded:
             self._state = 0xFF
             logger.error("Sband SDR driver failed during _reset")
+        logger.info("reset state of sdr.")
 
     def send_data_now(self):
         """
@@ -671,24 +679,27 @@ class SbandRadio(Radio):
 
         self._sdr_thread.send_write("sdr_power", None, 1)
 
-        state = self._sdr_thread.send_read("sdr_state", None)
+        state = self._sdr_thread.send_read("sdr_status", None)
         while state[0] != 2:
             if not state[1]:
                 logger.error("ppp read failed.")
-            state = self._sdr_thread.send_read("sdr_state", None)
+            state = self._sdr_thread.send_read("sdr_status", None)
             if state[0] == 4:
                 self._state = 0xFF
                 logger.error("sdr moved into state error when trying to set power on.")
 
         self._sdr_thread.send_write("tx_send_cache", None, 1)
 
-        self._send_timer = monotonic() + duration + self.MARGIN
+        self._send_timer = monotonic() + duration + self.MARGIN + 10
+        logger.info(f"send_timer: {self._send_timer}, monotonic: {monotonic()}")
 
     # customer facing interaction functions
     def send_frame(self, payload):
         """Just calls the private function."""
 
         self._sdr_thread.send_write("tx_speedy_transfer", None, payload)
+        self._last_frame = monotonic()
+        self._frames_to_send += 1
 
     def can_send_now(self):
         """Used to determine if we should queue or send immediately"""
@@ -712,8 +723,12 @@ class SbandRadio(Radio):
 
     @property
     def state(self):
+        self._od_status.value = self._state
         return self._state
 
+### TODO: ISSUES WITH THE PPP LINK:
+### No windowed write, so we'll be slower
+### SendWrite's type conversion doesn't work well.
 class SdrThread(Thread):
     """
     Thread for managing the communication with the sdr.
@@ -839,7 +854,6 @@ class SdrThread(Thread):
         self._sdr_send_socket.sendto(outgoing.encode(), self.OUTGOING_ADDR)
         logger.info(f"sending read datagram: {outgoing.encode().hex()}")
         send_time = monotonic()
-        acked = False
         retries = 0
 
         while True:
@@ -852,7 +866,7 @@ class SdrThread(Thread):
                     break
 
             try:
-                message, src = self._sdr_send_socket.recvfrom(self.BUFFER_LEN)
+                message, _src = self._sdr_send_socket.recvfrom(self.BUFFER_LEN)
             except socket.timeout:
                 message = None
             else:
@@ -871,8 +885,12 @@ class SdrThread(Thread):
                     if datagram.seq_num == self._seq_num:
                         self._seq_num += 1
                         data = datagram.get_data()
-                        data = self.node.od_db["sdr"][index][subindex].decode_raw(data)
-                        logger.debug(f"read value from sdr {hex(index)},{hex(subindex)}: {data}")
+                        if subindex != 0:
+                            data = self.node.od_db["sdr"][index][subindex].decode_raw(data)
+                            logger.debug(f"read value from sdr {hex(index)},{hex(subindex)}:{data}")
+                        else:
+                            data = self.node.od_db["sdr"][index].decode_raw(data)
+                            logger.debug(f"read value from sdr {hex(index)},0x00:{data}")
                         return [data, True]
         logger.warning(f"sdr failed to read. seq_num: {self._seq_num}")
         self._seq_num += 1
@@ -882,24 +900,26 @@ class SdrThread(Thread):
         self,
         index: int | str,
         subindex: int | str | None,
-        value: str | float | bytes | bool
+        value: str | float | bytes | bytearray | bool
     ) -> bool:
         """Function to send an sdo read over ppp. Blocks until the return is recieved."""
         index, subindex = self.condition_addr(index, subindex)
 
         # send the datagram
-        if type(value) is not bytes:
+        bytes_types = [bytes, bytearray]
+        if type(value) not in bytes_types:
             value_b = value.to_bytes()
+        elif type(value) is bytearray:
+            value_b = bytes(value)
         else:
             value_b = value
         outgoing = pppDatagram.make_write_datagram(self._seq_num, index, subindex, value_b)
         logger.info(f"sending write datagram: {outgoing.encode().hex()}")
         self._sdr_send_socket.sendto(outgoing.encode(), self.OUTGOING_ADDR)
         send_time = monotonic()
-        acked = False
         retries = 0
 
-        while not acked:
+        while True:
             if send_time + 1 < monotonic():
                 self._sdr_send_socket.sendto(outgoing.encode(), self.OUTGOING_ADDR)
                 logger.info(f"sending write datagram: {outgoing.encode().hex()}")
@@ -909,7 +929,7 @@ class SdrThread(Thread):
                     break
 
             try:
-                message, src = self._sdr_send_socket.recvfrom(self.BUFFER_LEN)
+                message, _src = self._sdr_send_socket.recvfrom(self.BUFFER_LEN)
             except socket.timeout:
                 message = None
             else:
@@ -927,7 +947,10 @@ class SdrThread(Thread):
                         logger.error(f"{datagram.get_abort_code()}")
                         continue
                     if datagram.seq_num == self._seq_num:
-                        logger.debug(f"wrote value to sdr {hex(index)},{hex(subindex)}")
+                        if subindex != 0:
+                            logger.debug(f"wrote value to sdr {hex(index)},{hex(subindex)}")
+                        else:
+                            logger.debug(f"wrote value to sdr {hex(index)}, 0x00")
                         self._seq_num += 1
                         return True
         logger.warning(f"sdr failed to write. seq_num: {self._seq_num}")
