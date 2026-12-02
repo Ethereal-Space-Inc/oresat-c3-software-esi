@@ -93,21 +93,21 @@ class pppDatagram:
         """Gets the read information"""
         if self.opcode != ppp_opcode.READ_RSP and self.opcode != ppp_opcode.WRITE_RSP:
             return False
-        code = int.from_bytes(self._payload[2:6], "little")
+        code = int.from_bytes(self._payload[3:7], "little")
         return code != 0
 
     def get_abort_code(self) -> str:
         if self.opcode != ppp_opcode.READ_RSP and self.opcode != ppp_opcode.WRITE_RSP:
             return False
-        code = int.from_bytes(self._payload[2:6], "little")
+        code = int.from_bytes(self._payload[3:7], "little")
         if code != 0:
             return self._log_abort(code)
-        return ""
+        return "abort code checker failed"
 
     def get_data(self) -> bytes:
         if self.opcode != ppp_opcode.READ_RSP:
             raise pppDatagramError("tried to read data from non READ_RSP datagram")
-        return self._payload[6:]
+        return self._payload[7:]
 
     # Constructors
     @classmethod
@@ -131,7 +131,7 @@ class pppDatagram:
             raise pppDatagramError(f"write datagram length ({len(in_payload)}) exceeds max (1400)")
         payload = index.to_bytes(2, "little") + subindex.to_bytes(1, "little") + in_payload
 
-        return pppDatagram(ppp_opcode(0x01), seq_num, payload, windowed=windowed)
+        return pppDatagram(ppp_opcode(0x02), seq_num, payload, windowed=windowed)
 
     @classmethod
     def make_heartbeat(cls, seq_num: int):

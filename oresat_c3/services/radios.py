@@ -723,7 +723,6 @@ class SdrThread(Thread):
     """
     BUFFER_LEN = 4096
     PERIODIC_RECEIVING_ADDR = ("", 5601)
-    RESPONSE_RECEIVING_ADDR = ("", 5600)
     OUTGOING_ADDR = ("10.0.42.2", 5600)
 
     def __init__(self, node: MasterNode, stop_event: Event):
@@ -740,8 +739,6 @@ class SdrThread(Thread):
     def __del__(self):
         if self._sdr_receive_socket is not None:
             self._sdr_receive_socket.close()
-        if self._sdr_rsp_receive_socket is not None:
-            self._sdr_rsp_receive_socket.close()
         if self._sdr_send_socket is not None:
             self._sdr_send_socket.close()
 
@@ -757,9 +754,6 @@ class SdrThread(Thread):
         self._sdr_receive_socket.bind(self.PERIODIC_RECEIVING_ADDR)
         self._sdr_receive_socket.settimeout(0.02)
 
-        self._sdr_rsp_receive_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self._sdr_rsp_receive_socket.bind(self.RESPONSE_RECEIVING_ADDR)
-        self._sdr_rsp_receive_socket.settimeout(0.02)
         self._sdr_send_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
         while True:
@@ -787,10 +781,8 @@ class SdrThread(Thread):
         self.stop_event.clear()
 
         self._sdr_receive_socket.close()
-        self._sdr_rsp_receive_socket.close()
         self._sdr_send_socket.close()
         self._sdr_receive_socket = None
-        self._sdr_rsp_receive_socket = None
         self._sdr_send_socket = None
 
         self._ppp_proc.kill()
@@ -845,24 +837,27 @@ class SdrThread(Thread):
         # send the datagram
         outgoing = pppDatagram.make_read_datagram(self._seq_num, index, subindex)
         self._sdr_send_socket.sendto(outgoing.encode(), self.OUTGOING_ADDR)
+        logger.info(f"sending read datagram: {outgoing.encode().hex()}")
         send_time = monotonic()
         acked = False
         retries = 0
 
-        while not acked:
+        while True:
             if send_time + 1 < monotonic():
+                logger.info(f"sending read datagram: {outgoing.encode().hex()}")
                 self._sdr_send_socket.sendto(outgoing.encode(), self.OUTGOING_ADDR)
                 send_time = monotonic()
                 retries += 1
-                if retries == 2:
+                if retries >= 2:
                     break
 
             try:
-                message = self._sdr_rsp_receive_socket.recv(self.BUFFER_LEN)
+                message, src = self._sdr_send_socket.recvfrom(self.BUFFER_LEN)
             except socket.timeout:
                 message = None
             else:
                 try:
+                    logger.info(f"recieved message in response: {message.hex()}")
                     datagram = pppDatagram.decode(message)
                 except pppDatagramError as e:
                     logger.warning(f"got problematic datagram from sdr: {e}")
@@ -895,7 +890,10 @@ class SdrThread(Thread):
         # send the datagram
         if type(value) is not bytes:
             value_b = value.to_bytes()
+        else:
+            value_b = value
         outgoing = pppDatagram.make_write_datagram(self._seq_num, index, subindex, value_b)
+        logger.info(f"sending write datagram: {outgoing.encode().hex()}")
         self._sdr_send_socket.sendto(outgoing.encode(), self.OUTGOING_ADDR)
         send_time = monotonic()
         acked = False
@@ -904,22 +902,25 @@ class SdrThread(Thread):
         while not acked:
             if send_time + 1 < monotonic():
                 self._sdr_send_socket.sendto(outgoing.encode(), self.OUTGOING_ADDR)
+                logger.info(f"sending write datagram: {outgoing.encode().hex()}")
                 send_time = monotonic()
                 retries += 1
                 if retries == 2:
                     break
 
             try:
-                message = self._sdr_rsp_receive_socket.recv(self.BUFFER_LEN)
+                message, src = self._sdr_send_socket.recvfrom(self.BUFFER_LEN)
             except socket.timeout:
                 message = None
             else:
                 try:
+                    logger.info(f"recieved message in response: {message.hex()}")
                     datagram = pppDatagram.decode(message)
                 except pppDatagramError as e:
                     logger.warning(f"got problematic datagram from sdr: {e}")
                 else:
                     if datagram.opcode != ppp_opcode.WRITE_RSP:
+                        logger.info(f"message irrelevant, routing: {message.hex()}")
                         self.route_datagram(datagram)
                         continue
                     if datagram.check_abort():
