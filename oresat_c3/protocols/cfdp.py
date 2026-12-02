@@ -557,6 +557,7 @@ class SourceEntityHandler(Thread):
         gnd_id: ByteFieldU8,
         sat_id: ByteFieldU8,
         stop_signal: Event,
+        busy_delay = 0.1
     ):
         super().__init__()
         src_seq_count_provider = SeqCountProvider(16)
@@ -578,6 +579,7 @@ class SourceEntityHandler(Thread):
         self.gnd_id = gnd_id
         self.sat_id = sat_id
         self.stop_signal = stop_signal
+        self.busy_delay = busy_delay
 
     def _idle_handling(self) -> bool:
         try:
@@ -658,7 +660,7 @@ class SourceEntityHandler(Thread):
                 time.sleep(1)
                 continue
             if self.source_handler.state == CfdpState.BUSY and not self._busy_handling():
-                time.sleep(0.1)
+                time.sleep(self.busy_delay)
 
     def set_seq_num(self, new: int) -> None:
         self.source_handler.seq_num_provider.count = new

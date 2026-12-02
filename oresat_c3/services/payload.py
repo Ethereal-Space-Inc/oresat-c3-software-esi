@@ -578,6 +578,7 @@ class OsirisDownlink:
             self.GND_ID,
             self.SAT_ID,
             self._event,
+            busy_delay=0.001
         )
         # self._cfdp_source_handler.start()
         self._kill_downlink = kill_downlink
