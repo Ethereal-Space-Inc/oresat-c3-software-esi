@@ -65,8 +65,6 @@ class PayloadService(Service):
         self._downlink_thread = None
 
     def on_start(self) -> None:
-        time.sleep(5)
-
         self._state = self.node.od["payload_ctrl"]["state"]
         self._file_register = self.node.od["payload_ctrl"]["file_register"]
         self._enabled = self.node.od["payload_ctrl"]["enabled"]
