@@ -524,8 +524,9 @@ class OsirisHandler:
 ### doesn't spit out data fast enough, since its working on the UHF constraint. Should happen all
 #   immediately.
 ### Should be modified to allow class 2 reliable transfer, since the s-band is no longer so finicky.
-### does not chunk files well if we've got toom much. realistically file archive creation should
+### does not chunk files well if we've got too much. realistically file archive creation should
 #   happen in the payload handler, not downlink
+### Downlink is heavy enough that it should use performance override
 class OsirisDownlink:
     """Class intended to handle managing the downlink through the SDR. Works with but independent of
     the OsirisHandler. Has its own cfdp source entity."""

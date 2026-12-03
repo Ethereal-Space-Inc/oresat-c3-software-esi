@@ -109,6 +109,7 @@ class pppDatagram:
             raise pppDatagramError("tried to read data from non READ_RSP datagram")
         return self._payload[7:]
 
+
     # Constructors
     @classmethod
     def make_read_datagram(cls, seq_num: int, index: int, subindex: int):

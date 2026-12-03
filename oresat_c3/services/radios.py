@@ -570,8 +570,8 @@ class SbandRadio(Radio):
                 self._sdr_thread.start()
             self._state = 1
         elif node_status == 2:  # The sdr is powered on. Configure and move to state 2.
-            self._configure()
             self._reset()
+            self._configure()
             self._state = 2
         elif node_status == 0xFF:  # dead
             self.disable()
@@ -592,9 +592,11 @@ class SbandRadio(Radio):
 
     def _on_active(self):
         """Wait for the send timer to run out."""
-        self._sdr_thread.send_read("sdr_status", None)
-        logger.info(f"send_timer: {self._send_timer}, monotonic: {monotonic()}")
-        if self._send_timer < monotonic():
+        self._sdr_thread.send_read("schedule_data", "data_frames_sent")
+        info = self._sdr_thread.send_read("schedule_data", "data_backlog_frames")
+        # logger.info(f"send_timer: {self._send_timer}, monotonic: {monotonic()}")
+        if info[1] and info[0] == 0: # self._send_timer < monotonic():
+            time.sleep(2)  # give it time to finish the purge?
             self._reset()
             self._state = 2
 
@@ -657,6 +659,17 @@ class SbandRadio(Radio):
             self._state = 0xFF
             logger.error("Sband SDR driver failed during _configure in sample rate")
 
+        self._sdr_thread.send_write("sdr_power", None, 1)
+
+        state = self._sdr_thread.send_read("sdr_status", None)
+        while state[0] != 2:
+            if not state[1]:
+                logger.error("ppp read failed.")
+            state = self._sdr_thread.send_read("sdr_status", None)
+            if state[0] == 4:
+                self._state = 0xFF
+                logger.error("sdr moved into state error when trying to set power on.")
+
     def _reset(self):
         """send the commands to turn off the Transmitter and let the S-Band take more data."""
         succeeded = True
@@ -677,16 +690,16 @@ class SbandRadio(Radio):
         duration = self._frames_to_send * 1275 * 8 / baud + 1 # SDR uses fixed 1275B frames.
         # We add a second to the duration so that there aren't any issues with state switching.
 
-        self._sdr_thread.send_write("sdr_power", None, 1)
+        # self._sdr_thread.send_write("sdr_power", None, 1)
 
-        state = self._sdr_thread.send_read("sdr_status", None)
-        while state[0] != 2:
-            if not state[1]:
-                logger.error("ppp read failed.")
-            state = self._sdr_thread.send_read("sdr_status", None)
-            if state[0] == 4:
-                self._state = 0xFF
-                logger.error("sdr moved into state error when trying to set power on.")
+        # state = self._sdr_thread.send_read("sdr_status", None)
+        # while state[0] != 2:
+        #     if not state[1]:
+        #         logger.error("ppp read failed.")
+        #     state = self._sdr_thread.send_read("sdr_status", None)
+        #     if state[0] == 4:
+        #         self._state = 0xFF
+        #         logger.error("sdr moved into state error when trying to set power on.")
 
         self._sdr_thread.send_write("tx_send_cache", None, 1)
 
